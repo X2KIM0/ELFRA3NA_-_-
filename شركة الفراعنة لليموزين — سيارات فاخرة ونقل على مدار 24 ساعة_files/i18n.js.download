@@ -1,0 +1,86 @@
+// Explain: Handles language and theme switching logic, storing user preferences.
+document.addEventListener('DOMContentLoaded', function () {
+    var html = document.documentElement;
+    var LANG_KEY = 'app_lang';
+    var THEME_KEY = 'app_theme';
+
+    function readStore(key, fallback) {
+        try {
+            var v = window.localStorage.getItem(key);
+            return v || fallback;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function writeStore(key, value) {
+        try { window.localStorage.setItem(key, value); } catch (e) { /* ignore */ }
+    }
+
+    function syncAttr(selector, attr, isAr) {
+        document.querySelectorAll(selector).forEach(function (el) {
+            var value = isAr ? el.getAttribute('data-' + attr + '-ar') : el.getAttribute('data-' + attr + '-en');
+            if (value === null) { return; }
+            if (attr === 'opt') { el.textContent = value; }
+            else if (attr === 'alt') { el.setAttribute('alt', value); }
+            else if (attr === 'ph') { el.setAttribute('placeholder', value); }
+            else if (attr === 'aria') { el.setAttribute('aria-label', value); }
+            else if (attr === 'title') { el.setAttribute('title', value); }
+        });
+    }
+
+    function applyLang(lang) {
+        var isAr = lang !== 'en';
+        var code = isAr ? 'ar' : 'en';
+        html.setAttribute('lang', code);
+        html.setAttribute('dir', isAr ? 'rtl' : 'ltr');
+        document.querySelectorAll('[data-lang-block]').forEach(function (el) {
+            el.hidden = el.getAttribute('data-lang-block') !== code;
+        });
+        syncAttr('[data-alt-ar]', 'alt', isAr);
+        syncAttr('[data-ph-ar]', 'ph', isAr);
+        syncAttr('[data-aria-ar]', 'aria', isAr);
+        syncAttr('[data-title-ar]', 'title', isAr);
+        syncAttr('[data-opt-ar]', 'opt', isAr);
+        document.querySelectorAll('[data-lang-toggle-label]').forEach(function (el) {
+            el.textContent = isAr ? 'English' : 'العربية';
+        });
+    }
+
+    function applyTheme(theme) {
+        var isLight = theme === 'light';
+        var isAr = html.getAttribute('lang') !== 'en';
+        html.setAttribute('data-theme', isLight ? 'light' : 'dark');
+        document.querySelectorAll('[data-theme-icon]').forEach(function (icon) {
+            icon.classList.toggle('fa-moon', !isLight);
+            icon.classList.toggle('fa-sun', isLight);
+        });
+        document.querySelectorAll('[data-theme-toggle]').forEach(function (btn) {
+            btn.setAttribute('aria-label', isLight ? (isAr ? 'التبديل إلى الوضع الليلي' : 'Switch to dark mode') : (isAr ? 'التبديل إلى الوضع النهاري' : 'Switch to light mode'));
+            btn.setAttribute('title', isLight ? (isAr ? 'الوضع الليلي' : 'Dark mode') : (isAr ? 'الوضع النهاري' : 'Light mode'));
+        });
+    }
+
+    var currentLang = readStore(LANG_KEY, 'ar');
+    var currentTheme = readStore(THEME_KEY, 'dark');
+
+    applyLang(currentLang);
+    applyTheme(currentTheme);
+
+    document.querySelectorAll('[data-lang-toggle]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            currentLang = currentLang === 'en' ? 'ar' : 'en';
+            writeStore(LANG_KEY, currentLang);
+            applyLang(currentLang);
+            applyTheme(currentTheme);
+        });
+    });
+
+    document.querySelectorAll('[data-theme-toggle]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            currentTheme = currentTheme === 'light' ? 'dark' : 'light';
+            writeStore(THEME_KEY, currentTheme);
+            applyTheme(currentTheme);
+        });
+    });
+});

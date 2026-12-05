@@ -1,0 +1,630 @@
+// Explain: Interactive map for route planning with geocoding and routing.
+document.addEventListener('DOMContentLoaded', function () {
+    var mapEl = document.getElementById('routeMap');
+    var form = document.getElementById('waBookingForm');
+    var statusEl = document.getElementById('waBookingStatus');
+    var metaEl = document.getElementById('routeMeta');
+    var COMPANY_WA = '201021925518';
+    var STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
+    var STYLE_FALLBACK = 'https://tiles.openfreemap.org/styles/liberty';
+    var ROUTE_SRC = 'route-src';
+    var ROUTE_LAYER = 'route-line';
+    var BUILD_LAYER = 'brand-3d-buildings';
+    var PITCH_3D = 50;
+
+    var points = { pickup: null, destination: null };
+    var markers = { pickup: null, destination: null };
+    var activeField = 'pickup';
+    var map = null;
+    var styleReady = false;
+    var is3d = true;
+
+    function isAr() { return document.documentElement.getAttribute('lang') !== 'en'; }
+    function t(ar, en) { return isAr() ? ar : en; }
+    function isLight() { return document.documentElement.getAttribute('data-theme') === 'light'; }
+    function hasTouch() { return ('ontouchstart' in window) || (window.navigator.maxTouchPoints || 0) > 0; }
+
+    function setStatus(msg, type) {
+        if (!statusEl) { return; }
+        statusEl.textContent = msg || '';
+        statusEl.classList.toggle('text-error', type === 'error');
+        statusEl.classList.toggle('text-success', type === 'success');
+    }
+
+    function setRouteMeta(msg) {
+        if (metaEl) { metaEl.textContent = msg || ''; }
+    }
+
+    function setLocateStatus(msg, type) {
+        var el = document.getElementById('geoLocateStatus');
+        if (!el) { return; }
+        el.textContent = msg || '';
+        el.classList.toggle('is-error', type === 'error');
+        el.classList.toggle('is-success', type === 'success');
+    }
+
+    function locateMe(btn) {
+        if (!window.navigator || !window.navigator.geolocation) {
+            setLocateStatus(t('خدمة تحديد الموقع غير مدعومة في هذا المتصفح.', 'Location services are not supported in this browser.'), 'error');
+            return;
+        }
+        if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+        setLocateStatus(t('جارٍ تحديد موقعك الحالي…', 'Getting your current location…'), '');
+        window.navigator.geolocation.getCurrentPosition(function (pos) {
+            if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+            if (!pos || !pos.coords) {
+                setLocateStatus(t('تعذّر تحديد موقعك الحالي، حاول مرة أخرى.', 'Could not determine your location, please try again.'), 'error');
+                return;
+            }
+            activeField = 'pickup';
+            setActiveToggle();
+            setPoint('pickup', pos.coords.latitude, pos.coords.longitude, null);
+            setLocateStatus(t('تم تحديد موقعك على الخريطة وكتابة العنوان في حقل نقطة الانطلاق.', 'Your location is set on the map and the address is filled into the pickup field.'), 'success');
+        }, function (err) {
+            if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+            var code = err && err.code;
+            if (code === 1) {
+                setLocateStatus(t('تم رفض إذن الوصول للموقع. اسمح بالوصول للموقع من إعدادات المتصفح ثم أعد المحاولة.', 'Location permission was denied. Allow location access in your browser settings and try again.'), 'error');
+            } else if (code === 3) {
+                setLocateStatus(t('استغرق تحديد الموقع وقتًا طويلاً، حاول مرة أخرى.', 'Getting your location took too long, please try again.'), 'error');
+            } else {
+                setLocateStatus(t('تعذّر تحديد موقعك الحالي، حاول مرة أخرى.', 'Could not determine your location, please try again.'), 'error');
+            }
+        }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
+    }
+
+    function initLocate() {
+        document.querySelectorAll('[data-locate]').forEach(function (btn) {
+            btn.addEventListener('click', function () { locateMe(btn); });
+        });
+    }
+
+    function showFallback() {
+        if (!mapEl) { return; }
+        mapEl.innerHTML = '<div class="route-map__fallback">' + t(
+            'تعذّر تحميل الخريطة ثلاثية الأبعاد. يمكنك كتابة نقطة الانطلاق ونقطة الوصول يدويًا في النموذج.',
+            'The 3D map could not load. You can type the pickup and destination manually in the form.'
+        ) + '</div>';
+    }
+
+    /* Google-Maps-inspired palette. Every vector layer is repainted directly, so
+       the light map keeps Google's vivid land, water and park colors with clean
+       white roads, while the night map turns into a deep slate blue with bright
+       place names and colored point-of-interest icons. */
+    function themeColors() {
+        if (isLight()) {
+            return {
+                background: '#E9EBEE', water: '#A6D5FA', green: '#C7E8B5', sand: '#F0E7CE',
+                building: '#E2E5E9', building3d: '#D5D9DF',
+                road: '#FFFFFF', roadMinor: '#FCFDFE', roadCasing: '#DFE2E7',
+                motorway: '#FCD669', motorwayCasing: '#F2C14E',
+                label: '#5F6368', halo: '#FFFFFF', route: '#1A73E8'
+            };
+        }
+        return {
+            background: '#242F3E', water: '#17263C', green: '#24413C', sand: '#2E2A20',
+            building: '#2E3A4A', building3d: '#3B4A5E',
+            road: '#415367', roadMinor: '#394A5E', roadCasing: '#2B3A4C',
+            motorway: '#5A6E86', motorwayCasing: '#465A72',
+            label: '#C7CDD4', halo: '#242F3E', route: '#6FA8FF'
+        };
+    }
+
+    function paintLayer(layer, c) {
+        var id = layer.id;
+        var sl = String(layer['source-layer'] || '');
+        var type = layer.type;
+        var paint = layer.paint || {};
+        try {
+            if (type === 'fill-extrusion') {
+                map.setPaintProperty(id, 'fill-extrusion-color', c.building3d);
+                return;
+            }
+            if (type === 'background') {
+                map.setPaintProperty(id, 'background-color', c.background);
+                return;
+            }
+            if (type === 'fill') {
+                if (/water|ocean|sea|river|lake/i.test(sl)) {
+                    map.setPaintProperty(id, 'fill-color', c.water);
+                } else if (/park|garden|grass|wood|forest|pitch|golf|nature/i.test(sl)) {
+                    map.setPaintProperty(id, 'fill-color', c.green);
+                } else if (/building/i.test(sl)) {
+                    map.setPaintProperty(id, 'fill-color', c.building);
+                } else if (/landcover/i.test(sl)) {
+                    map.setPaintProperty(id, 'fill-color', ['match', ['get', 'class'],
+                        ['wood', 'grass', 'scrub', 'grassland', 'farmland'], c.green,
+                        ['sand', 'beach', 'rock', 'bare_rock'], c.sand,
+                        c.background]);
+                } else {
+                    map.setPaintProperty(id, 'fill-color', c.background);
+                }
+                map.setPaintProperty(id, 'fill-opacity', 1);
+                return;
+            }
+            if (type === 'line') {
+                if (/water|waterway/i.test(sl)) {
+                    map.setPaintProperty(id, 'line-color', c.water);
+                    return;
+                }
+                if (/transportation|road|street|highway|transit|railway|bridge|tunnel|ferry/i.test(sl) || /road|street|highway|motorway|bridge|tunnel|transport|ferry/i.test(id)) {
+                    if (('line-gap-width' in paint) || /casing|outline/i.test(id)) {
+                        map.setPaintProperty(id, 'line-color', ['match', ['get', 'class'],
+                            ['motorway', 'trunk', 'motorway_link', 'trunk_link'], c.motorwayCasing,
+                            c.roadCasing]);
+                    } else {
+                        map.setPaintProperty(id, 'line-color', ['match', ['get', 'class'],
+                            ['motorway', 'trunk', 'motorway_link', 'trunk_link'], c.motorway,
+                            ['minor', 'service', 'track', 'path'], c.roadMinor,
+                            ['rail', 'transit', 'ferry'], c.roadCasing,
+                            c.road]);
+                    }
+                    return;
+                }
+                if (/boundary|admin/i.test(sl)) {
+                    map.setPaintProperty(id, 'line-color', c.roadCasing);
+                    map.setPaintProperty(id, 'line-opacity', 0.45);
+                    return;
+                }
+                return;
+            }
+            if (type === 'symbol') {
+                map.setPaintProperty(id, 'text-color', c.label);
+                map.setPaintProperty(id, 'text-halo-color', c.halo);
+                map.setPaintProperty(id, 'text-halo-width', 1.3);
+                map.setPaintProperty(id, 'text-halo-blur', 0.4);
+                /* Keep the place icons on so the map reads like Google Maps. */
+                map.setPaintProperty(id, 'icon-opacity', 1);
+                return;
+            }
+        } catch (err) { /* this layer type does not support the property */ }
+    }
+
+    function styleLikeApple() {
+        if (!map || !styleReady) { return; }
+        var c = themeColors();
+        var layers = ((map.getStyle() || {}).layers) || [];
+        for (var i = 0; i < layers.length; i++) {
+            paintLayer(layers[i], c);
+        }
+    }
+
+    function hideGeoLists() {
+        document.querySelectorAll('.geo-list').forEach(function (list) { list.hidden = true; });
+    }
+
+    function syncInputs() {
+        var p = document.getElementById('waPickup');
+        var d = document.getElementById('waDestination');
+        if (p) { p.value = points.pickup ? points.pickup.label : ''; }
+        if (d) { d.value = points.destination ? points.destination.label : ''; }
+    }
+
+    /* ---------- markers ---------- */
+
+    function markerEl(field) {
+        var el = document.createElement('div');
+        el.className = field === 'pickup' ? 'route-pin-wrap route-pin-wrap--pickup' : 'route-pin-wrap route-pin-wrap--destination';
+        el.innerHTML = '<svg class="route-pin" viewBox="0 0 24 26" aria-hidden="true" focusable="false"><path d="M12 .9C6.7.9 2.4 5.2 2.4 10.5c0 6.9 8.2 14.2 8.6 14.5a1.1 1.1 0 0 0 1.6 0c.4-.3 8.6-7.6 8.6-14.5C21.6 5.2 17.3.9 12 .9Z"/><circle cx="12" cy="10.4" r="3.2"/></svg>';
+        return el;
+    }
+
+    function setPoint(field, lat, lon, label) {
+        points[field] = { lat: lat, lon: lon, label: label || (lat.toFixed(5) + ', ' + lon.toFixed(5)) };
+        if (map && window.maplibregl) {
+            if (!markers[field]) {
+                markers[field] = new window.maplibregl.Marker({ element: markerEl(field), anchor: 'bottom', draggable: true })
+                    .setLngLat([lon, lat])
+                    .addTo(map);
+                markers[field].on('dragend', function (e) {
+                    var ll = e.target.getLngLat();
+                    setPoint(field, ll.lat, ll.lng, null);
+                });
+            } else {
+                markers[field].setLngLat([lon, lat]);
+            }
+            map.easeTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 13), duration: 600 });
+        }
+        syncInputs();
+        drawRoute();
+        if (!label) { reverseLookup(field, lat, lon); }
+    }
+
+    function reverseLookup(field, lat, lon) {
+        if (!window.ServerFunction) { return; }
+        window.ServerFunction.call('geo_search', { lat: lat, lon: lon }).then(function (res) {
+            var r = res && res.results && res.results[0];
+            var cur = points[field];
+            if (r && cur && Math.abs(cur.lat - lat) < 0.000001 && Math.abs(cur.lon - lon) < 0.000001) {
+                cur.label = r.label;
+                syncInputs();
+            }
+        }).catch(function () { /* keep the coordinate label */ });
+    }
+
+    /* ---------- route line ---------- */
+
+    function setRouteData(coords) {
+        if (!map) { return; }
+        var src = map.getSource(ROUTE_SRC);
+        if (!src) { return; }
+        if (!coords || coords.length < 2) {
+            src.setData({ type: 'FeatureCollection', features: [] });
+            return;
+        }
+        src.setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
+    }
+
+    function boundsOf(coords) {
+        var minLon = coords[0][0], maxLon = coords[0][0], minLat = coords[0][1], maxLat = coords[0][1];
+        for (var i = 1; i < coords.length; i++) {
+            minLon = Math.min(minLon, coords[i][0]);
+            maxLon = Math.max(maxLon, coords[i][0]);
+            minLat = Math.min(minLat, coords[i][1]);
+            maxLat = Math.max(maxLat, coords[i][1]);
+        }
+        return [[minLon, minLat], [maxLon, maxLat]];
+    }
+
+    function fitRoute(coords) {
+        if (!map || !coords || coords.length < 2) { return; }
+        map.fitBounds(boundsOf(coords), { padding: 56, duration: 800, maxZoom: 16 });
+    }
+
+    function drawRoute() {
+        if (!map || !styleReady) { return; }
+        setRouteMeta('');
+        if (!points.pickup || !points.destination) {
+            setRouteData(null);
+            return;
+        }
+        var a = points.pickup;
+        var b = points.destination;
+        var direct = [[a.lon, a.lat], [b.lon, b.lat]];
+        setRouteData(direct);
+        fitRoute(direct);
+        fetchRoute(a, b);
+    }
+
+    function fetchRoute(a, b) {
+        if (!window.ServerFunction) { return; }
+        window.ServerFunction.call('geo_search', { route: [{ lat: a.lat, lon: a.lon }, { lat: b.lat, lon: b.lon }] }).then(function (res) {
+            var r = res && res.route;
+            if (!r || !r.coords || r.coords.length < 2 || !map) { return; }
+            if (points.pickup !== a || points.destination !== b) { return; }
+            /* geo_search sends [lat, lon] pairs — GeoJSON needs [lon, lat]. */
+            var line = r.coords.map(function (p) { return [p[1], p[0]]; });
+            setRouteData(line);
+            fitRoute(line);
+            var distance = Number(r.distance);
+            var duration = Number(r.duration);
+            if (isFinite(distance) && isFinite(duration)) {
+                var km = (distance / 1000).toFixed(1);
+                var mins = Math.round(duration / 60);
+                setRouteMeta(t('مسافة الرحلة ≈ ' + km + ' كم · الزمن التقديري ≈ ' + mins + ' دقيقة', 'Trip distance ≈ ' + km + ' km · estimated time ≈ ' + mins + ' min'));
+            }
+        }).catch(function () { /* keep the direct line */ });
+    }
+
+    /* ---------- map setup ---------- */
+
+    function labelsLayerId() {
+        var style = (map && map.getStyle()) || {};
+        var layers = style.layers || [];
+        for (var i = 0; i < layers.length; i++) {
+            if (layers[i].type === 'symbol') { return layers[i].id; }
+        }
+        return undefined;
+    }
+
+    function addBuildings() {
+        var style = map.getStyle();
+        if (!style || !style.layers) { return; }
+        for (var i = 0; i < style.layers.length; i++) {
+            if (style.layers[i].type === 'fill-extrusion') { return; }
+        }
+        var srcId = null;
+        var ids = Object.keys(style.sources || {});
+        for (var j = 0; j < ids.length; j++) {
+            var src = style.sources[ids[j]];
+            if (src && src.type === 'vector' && src.url) { srcId = ids[j]; break; }
+        }
+        if (!srcId) { return; }
+        try {
+            map.addLayer({
+                id: BUILD_LAYER,
+                type: 'fill-extrusion',
+                source: srcId,
+                'source-layer': 'building',
+                minzoom: 14.5,
+                paint: {
+                    'fill-extrusion-color': themeColors().building3d,
+                    'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 14.5, 0, 16.5, ['coalesce', ['get', 'render_height'], 12]],
+                    'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+                    'fill-extrusion-opacity': 0.9
+                }
+            }, labelsLayerId());
+        } catch (err) { /* style without 3D building data — the tilted view still works */ }
+    }
+
+    function addRouteLayer() {
+        if (map.getSource(ROUTE_SRC)) { return; }
+        map.addSource(ROUTE_SRC, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({
+            id: ROUTE_LAYER,
+            type: 'line',
+            source: ROUTE_SRC,
+            layout: { 'line-cap': 'round', 'line-join': 'round' },
+            paint: { 'line-color': themeColors().route, 'line-width': 5, 'line-opacity': 0.92 }
+        }, labelsLayerId());
+    }
+
+    function applyTheme() {
+        if (!map || !styleReady) { return; }
+        styleLikeApple();
+        if (map.getLayer(ROUTE_LAYER)) { map.setPaintProperty(ROUTE_LAYER, 'line-color', themeColors().route); }
+    }
+
+    function syncGestureHint() {
+        if (!hasTouch()) { return; }
+        var p = document.querySelector('.maplibregl-cooperative-gesture-screen p');
+        if (p) { p.textContent = t('استخدم إصبعين لتحريك الخريطة', 'Use two fingers to move the map'); }
+    }
+
+    function onStyleReady() {
+        if (!map) { return; }
+        styleReady = true;
+        addBuildings();
+        addRouteLayer();
+        applyTheme();
+        syncGestureHint();
+        if (points.pickup && points.destination) { drawRoute(); }
+    }
+
+    function initMap() {
+        if (!mapEl) { return; }
+        if (!window.maplibregl) { showFallback(); return; }
+        try {
+            map = new window.maplibregl.Map({
+                container: mapEl,
+                style: STYLE_URL,
+                center: [29.9187, 31.2001],
+                zoom: 10.5,
+                pitch: PITCH_3D,
+                maxPitch: 72,
+                dragRotate: false,
+                cooperativeGestures: {
+                    windowsHelpText: t('استخدم Ctrl + عجلة الفأرة لتكبير الخريطة', 'Use Ctrl + scroll to zoom the map'),
+                    macHelpText: t('استخدم ⌘ + عجلة الفأرة لتكبير الخريطة', 'Use ⌘ + scroll to zoom the map'),
+                    mobileHelpText: t('استخدم إصبعين لتحريك الخريطة', 'Use two fingers to move the map')
+                }
+            });
+        } catch (err) {
+            map = null;
+            showFallback();
+            return;
+        }
+
+        map.on('style.load', onStyleReady);
+        if (map.touchZoomRotate && map.touchZoomRotate.disableRotation) { map.touchZoomRotate.disableRotation(); }
+
+        map.on('click', function (e) {
+            hideGeoLists();
+            setPoint(activeField, e.lngLat.lat, e.lngLat.lng, null);
+        });
+
+        map.on('load', function () {
+            window.setTimeout(function () { if (map) { map.resize(); } }, 200);
+        });
+        window.setTimeout(function () { if (map) { map.resize(); } }, 400);
+        window.setTimeout(function () { if (map) { map.resize(); } }, 1400);
+
+        window.setTimeout(function () {
+            if (map && !styleReady) {
+                try { map.setStyle(STYLE_FALLBACK); } catch (err) { /* ignore */ }
+            }
+        }, 8000);
+        window.setTimeout(function () {
+            if (map && !styleReady) { showFallback(); }
+        }, 16000);
+    }
+
+    /* Load the 3D map library only on the page that shows the map,
+       so every other page opens faster on mobile. */
+    function loadMapLibre(done) {
+        if (window.maplibregl) { done(); return; }
+        if (!document.querySelector('link[data-maplibre]')) {
+            var css = document.createElement('link');
+            css.rel = 'stylesheet';
+            css.setAttribute('data-maplibre', '1');
+            css.href = 'https://cdn.jsdelivr.net/npm/maplibre-gl@4/dist/maplibre-gl.css';
+            document.head.appendChild(css);
+        }
+        var prev = document.querySelector('script[data-maplibre]');
+        if (prev) {
+            if (window.maplibregl) { done(); }
+            else { prev.addEventListener('load', done); }
+            return;
+        }
+        var js = document.createElement('script');
+        js.setAttribute('data-maplibre', '1');
+        js.src = 'https://cdn.jsdelivr.net/npm/maplibre-gl@4/dist/maplibre-gl.js';
+        js.async = true;
+        js.addEventListener('load', done);
+        js.addEventListener('error', function () { showFallback(); });
+        document.head.appendChild(js);
+    }
+
+    /* Re-draw any point the visitor picked before the map finished loading. */
+    function restorePoints() {
+        if (!map) { return; }
+        ['pickup', 'destination'].forEach(function (field) {
+            var p = points[field];
+            if (p) { setPoint(field, p.lat, p.lon, p.label); }
+        });
+    }
+
+    /* ---------- geo search ---------- */
+
+    function runSearch(field, q, list) {
+        if (!window.ServerFunction) { return; }
+        window.ServerFunction.call('geo_search', { q: q }).then(function (res) {
+            var results = (res && res.results) || [];
+            list.innerHTML = '';
+            if (!results.length) { list.hidden = true; return; }
+            results.forEach(function (r) {
+                if (!r || r.lat == null || r.lon == null) { return; }
+                var li = document.createElement('li');
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'geo-item';
+                btn.textContent = r.label;
+                btn.addEventListener('click', function () {
+                    setPoint(field, r.lat, r.lon, r.label);
+                    list.hidden = true;
+                    list.innerHTML = '';
+                });
+                li.appendChild(btn);
+                list.appendChild(li);
+            });
+            list.hidden = false;
+        }).catch(function () { list.hidden = true; });
+    }
+
+    function initSearch() {
+        var timers = {};
+        document.querySelectorAll('[data-geo-input]').forEach(function (input) {
+            var field = input.getAttribute('data-geo-input');
+            var list = document.querySelector('[data-geo-list="' + field + '"]');
+            if (!list) { return; }
+            input.addEventListener('input', function () {
+                var q = input.value.trim();
+                window.clearTimeout(timers[field]);
+                if (q.length < 2) { list.hidden = true; list.innerHTML = ''; return; }
+                timers[field] = window.setTimeout(function () { runSearch(field, q, list); }, 320);
+            });
+            input.addEventListener('focus', function () {
+                activeField = field;
+                setActiveToggle();
+                if (list.innerHTML) { list.hidden = false; }
+            });
+        });
+        document.addEventListener('click', function (e) {
+            var inside = false;
+            document.querySelectorAll('[data-geo-input]').forEach(function (input) {
+                if (input === e.target) { inside = true; }
+            });
+            document.querySelectorAll('.geo-list').forEach(function (list) {
+                if (list.contains(e.target)) { inside = true; }
+            });
+            if (!inside) { hideGeoLists(); }
+        });
+    }
+
+    /* ---------- controls ---------- */
+
+    function setActiveToggle() {
+        document.querySelectorAll('[data-map-target]').forEach(function (b) {
+            var isActive = b.getAttribute('data-map-target') === activeField;
+            b.classList.toggle('is-active', isActive);
+            b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        });
+    }
+
+    function initToggle() {
+        document.querySelectorAll('[data-map-target]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                activeField = btn.getAttribute('data-map-target');
+                setActiveToggle();
+            });
+        });
+    }
+
+    function update3dBtn() {
+        document.querySelectorAll('[data-map-3d]').forEach(function (btn) {
+            btn.classList.toggle('is-active', is3d);
+            btn.setAttribute('aria-pressed', is3d ? 'true' : 'false');
+        });
+    }
+
+    function init3d() {
+        document.querySelectorAll('[data-map-3d]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                is3d = !is3d;
+                if (map) { map.easeTo({ pitch: is3d ? PITCH_3D : 0, duration: 700 }); }
+                update3dBtn();
+            });
+        });
+    }
+
+    /* ---------- WhatsApp form ---------- */
+
+    function buildMessage(d) {
+        var ar = isAr();
+        var lines = [
+            ar ? '*طلب حجز سيارة ليموزين*' : '*Limousine booking request*'
+        ];
+        if (d.code) { lines.push((ar ? 'كود السيارة: ' : 'Car code: ') + d.code); }
+        if (d.car) { lines.push((ar ? 'السيارة المطلوبة: ' : 'Preferred car: ') + d.car); }
+        lines.push((ar ? 'الاسم: ' : 'Name: ') + d.name);
+        lines.push((ar ? 'رقم الهاتف: ' : 'Phone: ') + d.phone);
+        if (d.alt) { lines.push((ar ? 'رقم بديل: ' : 'Alternative phone: ') + d.alt); }
+        lines.push((ar ? 'نقطة الانطلاق: ' : 'Pickup: ') + d.pickup);
+        lines.push((ar ? 'نقطة الوصول: ' : 'Destination: ') + d.destination);
+        return lines.join('\n');
+    }
+
+    function initForm() {
+        if (!form) { return; }
+        function val(name) {
+            var el = form.elements.namedItem(name);
+            return el ? String(el.value).trim() : '';
+        }
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var hasCodeField = !!form.elements.namedItem('carCode');
+            var data = {
+                code: val('carCode'),
+                car: val('car'),
+                name: val('name'),
+                phone: val('phone'),
+                alt: val('altPhone'),
+                pickup: points.pickup ? points.pickup.label : val('pickup'),
+                destination: points.destination ? points.destination.label : val('destination')
+            };
+            if (hasCodeField && !data.code) { setStatus(t('يرجى اختيار كود السيارة من القائمة.', 'Please choose the car code from the list.'), 'error'); return; }
+            if (!data.name) { setStatus(t('يرجى إدخال الاسم بالكامل.', 'Please enter your full name.'), 'error'); return; }
+            if (!data.phone) { setStatus(t('يرجى إدخال رقم الهاتف الأساسي.', 'Please enter the primary phone number.'), 'error'); return; }
+            if (!data.pickup) { setStatus(t('يرجى تحديد نقطة الانطلاق من الخريطة أو كتابتها.', 'Please set the pickup point from the map or type it.'), 'error'); return; }
+            if (!data.destination) { setStatus(t('يرجى تحديد نقطة الوصول من الخريطة أو كتابتها.', 'Please set the destination from the map or type it.'), 'error'); return; }
+            var url = 'https://wa.me/' + COMPANY_WA + '?text=' + encodeURIComponent(buildMessage(data));
+            window.open(url, '_blank', 'noopener');
+            setStatus(t('تم تجهيز رسالتك وفتح واتساب لإرسالها إلى فريقنا.', 'Your message is ready and WhatsApp is opening to send it to our team.'), 'success');
+        });
+    }
+
+    initSearch();
+    initToggle();
+    init3d();
+    initLocate();
+    initForm();
+    update3dBtn();
+    syncInputs();
+
+    if (mapEl) {
+        loadMapLibre(function () {
+            initMap();
+            restorePoints();
+            update3dBtn();
+            syncGestureHint();
+        });
+    }
+
+    if (window.MutationObserver) {
+        var themeObserver = new window.MutationObserver(function () {
+            applyTheme();
+            syncGestureHint();
+        });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'lang'] });
+    }
+});

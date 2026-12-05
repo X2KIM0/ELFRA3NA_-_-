@@ -1,0 +1,61 @@
+/* Explain: Theme design tokens (colors, fonts) with language-specific adjustments. */
+:root {
+    /* Brand gold — identical in both modes */
+    --primary-color: #E7B62E;
+    --primary-hover: #F4CD55;
+    --secondary-color: #FFD24A;
+    --accent-color: #FFD24A;
+
+    /* Surfaces are translucent so the pharaoh artwork shows behind the content */
+    --background-color: #0A0A0A;
+    --surface-color: rgba(23, 19, 14, 0.62);
+    --cream-deep: rgba(32, 26, 18, 0.58);
+    --text-color: #F4EAD1;
+    --text-muted: #B9A878;
+    --border-color: #3A3122;
+    --on-primary: #0A0A0A;
+    --on-dark: #FFFFFF;
+    --hero-mobile-bg: #0A0A0A;
+
+    /* Fixed values */
+    --gold-bright: #FFD24A;
+    --float-call-bg: #0A0A0A;
+    --float-call-fg: #FFFFFF;
+    --backdrop-opacity: 0.55;
+
+    --radius-card: 1.75rem;
+    --font-heading: 'Tajawal', 'Cairo', sans-serif;
+    --font-body: 'Cairo', sans-serif;
+}
+
+/* English headings use the Latin-friendly body family */
+html[lang="en"] {
+    --font-heading: 'Cairo', sans-serif;
+}
+
+/* Light mode — same gold identity, lighter translucent surfaces */
+[data-theme="light"] {
+    --background-color: #FBF7EC;
+    --surface-color: rgba(255, 255, 255, 0.74);
+    --cream-deep: rgba(242, 232, 210, 0.62);
+    --text-color: #241C10;
+    --text-muted: #6B5B38;
+    --border-color: #E2D3AE;
+    --primary-color: #C8901A;
+    --primary-hover: #B07E12;
+    --secondary-color: #8E6812;
+    --accent-color: #C8901A;
+    --hero-mobile-bg: #0A0A0A;
+    --backdrop-opacity: 0.2;
+}
+
+/* Media-heavy dark regions keep the bright gold identity in light mode */
+[data-theme="light"] #hero,
+[data-theme="light"] .marquee,
+[data-theme="light"] .site-footer {
+    --primary-color: #E7B62E;
+    --primary-hover: #F4CD55;
+    --secondary-color: #FFD24A;
+    --accent-color: #FFD24A;
+    --on-primary: #0A0A0A;
+}

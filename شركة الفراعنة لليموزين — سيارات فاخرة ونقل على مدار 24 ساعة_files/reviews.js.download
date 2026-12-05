@@ -1,0 +1,88 @@
+// Explain: Handles submission of customer reviews from the homepage form.
+// Explains: submits a customer review (name, stars, comment) from the homepage form.
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('reviewForm');
+    var statusEl = document.getElementById('reviewStatus');
+    if (!form || !statusEl) { return; }
+
+    var ratingGroup = document.getElementById('reviewStars');
+    var ratingLabel = document.getElementById('reviewRatingLabel');
+    var ratingOpts = ratingGroup ? ratingGroup.querySelectorAll('.star-opt') : [];
+
+    function isAr() { return document.documentElement.getAttribute('lang') !== 'en'; }
+    function t(ar, en) { return isAr() ? ar : en; }
+
+    function setStatus(message, type) {
+        statusEl.textContent = message || '';
+        statusEl.classList.toggle('text-error', type === 'error');
+        statusEl.classList.toggle('text-success', type === 'success');
+    }
+
+    function currentRating() {
+        var input = form.elements.namedItem('rating');
+        var value = input && input.value ? window.parseInt(input.value, 10) : 5;
+        return window.isFinite(value) && value >= 1 && value <= 5 ? value : 5;
+    }
+
+    function renderStars() {
+        var value = currentRating();
+        ratingOpts.forEach(function (opt, index) {
+            opt.classList.toggle('is-empty', index + 1 > value);
+        });
+        if (ratingLabel) {
+            ratingLabel.textContent = t(value + ' من 5 نجوم', value + ' out of 5 stars');
+        }
+    }
+
+    if (ratingGroup) {
+        ratingGroup.addEventListener('change', renderStars);
+        renderStars();
+    }
+
+    document.querySelectorAll('[data-lang-toggle]').forEach(function (btn) {
+        btn.addEventListener('click', function () { window.setTimeout(renderStars, 0); });
+    });
+
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!window.MessagesSystem) {
+            setStatus(t('خدمة الرسائل غير متاحة حاليًا، يرجى المحاولة بعد قليل.', 'The messaging service is unavailable right now, please try again shortly.'), 'error');
+            return;
+        }
+        var el = form.elements;
+        function val(name) {
+            var f = el.namedItem(name);
+            return f ? String(f.value).trim() : '';
+        }
+
+        var name = val('name');
+        var message = val('message');
+        if (!name) { setStatus(t('يرجى إدخال اسمك.', 'Please enter your name.'), 'error'); return; }
+        if (!message) { setStatus(t('يرجى كتابة رأيك.', 'Please write your review.'), 'error'); return; }
+
+        var rating = currentRating();
+        var payload = [
+            { label: t('الاسم', 'Name'), value: name, type: 'text' },
+            { label: t('التقييم', 'Rating'), value: String(rating), type: 'number' },
+            { label: t('رأي العميل', 'Client review'), value: message, type: 'textarea' }
+        ];
+
+        var submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) { submitBtn.disabled = true; }
+        setStatus(t('جارٍ إرسال رأيك…', 'Sending your review…'), '');
+
+        window.MessagesSystem.submit(payload, form).then(function (r) {
+            if (r && r.success) {
+                setStatus(t('شكرًا لك! وصلنا رأيك وسيظهر على الموقع بعد مراجعته.', 'Thank you! We received your review and it will appear on the site after it is reviewed.'), 'success');
+                form.reset();
+                renderStars();
+            } else {
+                setStatus((r && r.error) || t('حدث خطأ، يرجى المحاولة مرة أخرى.', 'Something went wrong, please try again.'), 'error');
+            }
+        }).catch(function () {
+            setStatus(t('تعذّر الاتصال بالخدمة، يرجى المحاولة مرة أخرى.', 'Could not reach the service, please try again.'), 'error');
+        }).then(function () {
+            if (submitBtn) { submitBtn.disabled = false; }
+        });
+    });
+});

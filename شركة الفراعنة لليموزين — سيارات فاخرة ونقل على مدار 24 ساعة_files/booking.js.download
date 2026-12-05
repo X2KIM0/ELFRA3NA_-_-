@@ -1,0 +1,109 @@
+// Explain: Client-side logic for car selection and booking form submission.
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('bookingForm');
+    var statusEl = document.getElementById('bookingStatus');
+    var toastEl = document.getElementById('toast');
+    var carInput = document.getElementById('bookingCar');
+    var toastTimer = null;
+
+    function isAr() { return document.documentElement.getAttribute('lang') !== 'en'; }
+    function t(ar, en) { return isAr() ? ar : en; }
+
+    function showToast(message) {
+        if (!toastEl) { return; }
+        toastEl.textContent = message;
+        toastEl.classList.add('is-visible');
+        window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(function () { toastEl.classList.remove('is-visible'); }, 3200);
+    }
+
+    function setStatus(message, type) {
+        if (!statusEl) { return; }
+        statusEl.textContent = message || '';
+        statusEl.classList.toggle('text-error', type === 'error');
+        statusEl.classList.toggle('text-success', type === 'success');
+    }
+
+    document.querySelectorAll('[data-book-car]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var name = btn.getAttribute(isAr() ? 'data-car-name' : 'data-car-name-en') || btn.getAttribute('data-car-name') || '';
+            if (carInput) { carInput.value = name; }
+            var confirmCar = document.getElementById('confirmCar');
+            if (confirmCar) { confirmCar.value = name; }
+            var bookingEl = document.getElementById('booking');
+            if (bookingEl) { bookingEl.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+            showToast(name ? t('تم اختيار ' + name + ' — أكمل بيانات الحجز', 'Selected ' + name + ' — complete your booking') : t('أكمل بيانات الحجز', 'Complete your booking'));
+            if (carInput) { window.setTimeout(function () { carInput.focus(); }, 700); }
+        });
+    });
+
+    document.querySelectorAll('[data-select-car]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var code = btn.getAttribute('data-car-code') || '';
+            var carName = btn.getAttribute(isAr() ? 'data-car-name' : 'data-car-name-en') || btn.getAttribute('data-car-name') || '';
+            var value = code ? (code + ' — ' + carName) : carName;
+            if (carInput) { carInput.value = value; }
+            var codeSelect = document.getElementById('routeCarCode');
+            if (codeSelect && code) { codeSelect.value = code; }
+            document.querySelectorAll('[data-select-car]').forEach(function (b) {
+                b.classList.remove('is-selected');
+                var prevCard = b.closest('.car-card');
+                if (prevCard) { prevCard.classList.remove('is-selected'); }
+            });
+            btn.classList.add('is-selected');
+            var card = btn.closest('.car-card');
+            if (card) { card.classList.add('is-selected'); }
+            var target = document.getElementById('booking');
+            if (target) { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+            showToast(code ? t('تم اختيار السيارة ' + code + ' وأُضيف كودها إلى نموذج الحجز', 'Car ' + code + ' selected and its code was added to the booking form') : t('تم اختيار السيارة', 'Car selected'));
+            if (carInput) { window.setTimeout(function () { carInput.focus(); }, 700); }
+        });
+    });
+
+    if (!form || !statusEl) { return; }
+
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!window.MessagesSystem) {
+            setStatus(t('خدمة الرسائل غير متاحة حاليًا، يرجى المحاولة بعد قليل.', 'The messaging service is unavailable right now, please try again shortly.'), 'error');
+            return;
+        }
+        var el = form.elements;
+        function val(name) { var f = el.namedItem(name); return f ? String(f.value).trim() : ''; }
+
+        var name = val('name');
+        var phone = val('phone');
+        if (!name) { setStatus(t('يرجى إدخال الاسم بالكامل.', 'Please enter your full name.'), 'error'); return; }
+        if (!phone) { setStatus(t('يرجى إدخال رقم الهاتف.', 'Please enter your phone number.'), 'error'); return; }
+
+        var payload = [
+            { label: t('الاسم', 'Full name'), value: name, type: 'text' },
+            { label: t('الهاتف', 'Phone'), value: phone, type: 'tel' },
+            { label: t('رقم هاتف بديل', 'Alternative phone'), value: val('altPhone'), type: 'tel' },
+            { label: t('نوع الخدمة', 'Service type'), value: val('service'), type: 'select' },
+            { label: t('السيارة المفضلة', 'Preferred car'), value: val('car'), type: 'text' },
+            { label: t('تاريخ الرحلة', 'Trip date'), value: val('date'), type: 'date' },
+            { label: t('وقت الرحلة', 'Trip time'), value: val('time'), type: 'time' },
+            { label: t('نقطة الانطلاق', 'Pickup point'), value: val('pickup'), type: 'text' },
+            { label: t('الوجهة', 'Destination'), value: val('dropoff'), type: 'text' },
+            { label: t('عدد الركاب', 'Passengers'), value: val('passengers'), type: 'number' },
+            { label: t('ملاحظات', 'Notes'), value: val('notes'), type: 'textarea' }
+        ];
+
+        var submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) { submitBtn.disabled = true; }
+        setStatus(t('جارٍ إرسال طلبك…', 'Sending your request…'), '');
+        window.MessagesSystem.submit(payload, form).then(function (r) {
+            if (r && r.success) {
+                setStatus(t('تم استلام طلب حجزك بنجاح! سيتواصل معك فريقنا لتأكيد الموعد والتفاصيل.', 'Your booking request has been received! Our team will contact you to confirm the time and details.'), 'success');
+                form.reset();
+            } else {
+                setStatus((r && r.error) || t('حدث خطأ، يرجى المحاولة مرة أخرى.', 'Something went wrong, please try again.'), 'error');
+            }
+        }).catch(function () {
+            setStatus(t('تعذّر الاتصال بالخدمة، يرجى المحاولة مرة أخرى.', 'Could not reach the service, please try again.'), 'error');
+        }).then(function () {
+            if (submitBtn) { submitBtn.disabled = false; }
+        });
+    });
+});
